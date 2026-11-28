@@ -1,0 +1,15 @@
+services:
+  web:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Optional: set in a .env file or your shell. Empty = Zero-Key Demo Mode.
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      # Keeps tickets across restarts (seeded from the image on first run)
+      - tickets-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  tickets-data:

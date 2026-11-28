@@ -1,0 +1,71 @@
+[
+  {
+    "ticketId": "BBMP-2026-1042",
+    "category": "Pothole / Road Damage",
+    "severity": "High",
+    "landmark": "100 Feet Road, near Indiranagar Metro Station",
+    "formalEnglishComplaint": "Respected Sir/Madam, a large pothole has formed on 100 Feet Road near Indiranagar Metro Station, Bengaluru. It is causing near-misses for two-wheelers, especially after dark. Kindly arrange urgent repair. Ticket: BBMP-2026-1042.",
+    "regionalConfirmationReply": "Your complaint has been registered. Ticket BBMP-2026-1042.",
+    "language": "en",
+    "lat": 12.9786,
+    "lng": 77.6405,
+    "address": "100 Feet Road, Indiranagar, Bengaluru",
+    "wardInfo": {
+      "wardNo": 80,
+      "wardName": "Indiranagar",
+      "zone": "East Zone",
+      "officer": "Assistant Executive Engineer, Indiranagar",
+      "contact": "+91 80 0000 0080"
+    },
+    "reportCount": 3,
+    "status": "Open",
+    "createdAt": "2026-11-20T08:15:00.000Z",
+    "updatedAt": "2026-11-24T17:40:00.000Z"
+  },
+  {
+    "ticketId": "BBMP-2026-2317",
+    "category": "Garbage / Sanitation",
+    "severity": "Medium",
+    "landmark": "4th Block, near Koramangala BDA Complex",
+    "formalEnglishComplaint": "Respected Sir/Madam, uncleared garbage has piled up at the 4th Block junction near Koramangala BDA Complex, Bengaluru, for several days and is attracting stray animals. Kindly arrange clearance. Ticket: BBMP-2026-2317.",
+    "regionalConfirmationReply": "Your complaint has been registered. Ticket BBMP-2026-2317.",
+    "language": "en",
+    "lat": 12.9354,
+    "lng": 77.6247,
+    "address": "4th Block, Koramangala, Bengaluru",
+    "wardInfo": {
+      "wardNo": 151,
+      "wardName": "Koramangala",
+      "zone": "South Zone",
+      "officer": "Assistant Executive Engineer, Koramangala",
+      "contact": "+91 80 0000 0151"
+    },
+    "reportCount": 2,
+    "status": "Open",
+    "createdAt": "2026-11-22T06:50:00.000Z",
+    "updatedAt": "2026-11-25T09:05:00.000Z"
+  },
+  {
+    "ticketId": "BBMP-2026-3390",
+    "category": "Streetlight Outage",
+    "severity": "Medium",
+    "landmark": "4th Block, near Jayanagar Shopping Complex",
+    "formalEnglishComplaint": "Respected Sir/Madam, three consecutive streetlights are not working on the road beside Jayanagar Shopping Complex, 4th Block, Bengaluru, making the stretch unsafe at night. Kindly arrange repair. Ticket: BBMP-2026-3390.",
+    "regionalConfirmationReply": "Your complaint has been registered. Ticket BBMP-2026-3390.",
+    "language": "en",
+    "lat": 12.9262,
+    "lng": 77.5838,
+    "address": "4th Block, Jayanagar, Bengaluru",
+    "wardInfo": {
+      "wardNo": 169,
+      "wardName": "Jayanagar",
+      "zone": "South Zone",
+      "officer": "Assistant Executive Engineer, Jayanagar",
+      "contact": "+91 80 0000 0169"
+    },
+    "reportCount": 1,
+    "status": "Open",
+    "createdAt": "2026-11-26T19:30:00.000Z",
+    "updatedAt": "2026-11-26T19:30:00.000Z"
+  }
+]

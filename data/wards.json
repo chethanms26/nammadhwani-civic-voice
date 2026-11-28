@@ -1,0 +1,11 @@
+[
+  { "wardNo": 80,  "wardName": "Indiranagar",  "zone": "East Zone",         "officer": "Assistant Executive Engineer, Indiranagar",  "contact": "+91 80 0000 0080", "lat": 12.9784, "lng": 77.6408 },
+  { "wardNo": 151, "wardName": "Koramangala",  "zone": "South Zone",        "officer": "Assistant Executive Engineer, Koramangala",  "contact": "+91 80 0000 0151", "lat": 12.9352, "lng": 77.6245 },
+  { "wardNo": 169, "wardName": "Jayanagar",    "zone": "South Zone",        "officer": "Assistant Executive Engineer, Jayanagar",    "contact": "+91 80 0000 0169", "lat": 12.9279, "lng": 77.5836 },
+  { "wardNo": 174, "wardName": "HSR Layout",   "zone": "Bommanahalli Zone", "officer": "Assistant Executive Engineer, HSR Layout",   "contact": "+91 80 0000 0174", "lat": 12.9116, "lng": 77.6474 },
+  { "wardNo": 114, "wardName": "Basavanagudi", "zone": "South Zone",        "officer": "Assistant Executive Engineer, Basavanagudi", "contact": "+91 80 0000 0114", "lat": 12.9422, "lng": 77.5732 },
+  { "wardNo": 45,  "wardName": "Malleshwaram", "zone": "West Zone",         "officer": "Assistant Executive Engineer, Malleshwaram", "contact": "+91 80 0000 0045", "lat": 13.0035, "lng": 77.5710 },
+  { "wardNo": 58,  "wardName": "Shivajinagar", "zone": "East Zone",         "officer": "Assistant Executive Engineer, Shivajinagar", "contact": "+91 80 0000 0058", "lat": 12.9857, "lng": 77.6057 },
+  { "wardNo": 84,  "wardName": "Whitefield",   "zone": "Mahadevapura Zone", "officer": "Assistant Executive Engineer, Whitefield",   "contact": "+91 80 0000 0084", "lat": 12.9698, "lng": 77.7500 },
+  { "wardNo": 15,  "wardName": "Hebbal",       "zone": "Yelahanka Zone",    "officer": "Assistant Executive Engineer, Hebbal",       "contact": "+91 80 0000 0015", "lat": 13.0358, "lng": 77.5970 }
+]
