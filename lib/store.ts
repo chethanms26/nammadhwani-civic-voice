@@ -25,7 +25,7 @@ function isReadOnlyFileSystemError(error: unknown): boolean {
   return code === "EROFS" || code === "EACCES" || code === "EPERM";
 }
 
-async function useFallbackTicketsFile(): Promise<void> {
+async function activateFallbackTicketsFile(): Promise<void> {
   try {
     await fs.access(FALLBACK_TICKETS_FILE);
   } catch {
@@ -70,7 +70,7 @@ export async function writeTickets(tickets: Ticket[]): Promise<void> {
     await write(file);
   } catch (error) {
     if (!isReadOnlyFileSystemError(error) || activeTicketsFile === FALLBACK_TICKETS_FILE) throw error;
-    await useFallbackTicketsFile();
+    await activateFallbackTicketsFile();
     await write(FALLBACK_TICKETS_FILE);
   }
 }
