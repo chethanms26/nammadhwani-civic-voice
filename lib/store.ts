@@ -1,11 +1,15 @@
 import { promises as fs } from "fs";
+import os from "os";
 import path from "path";
 import type { Ticket, WardInfo } from "./types";
 import { haversineMeters } from "./geo";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const TICKETS_FILE = path.join(DATA_DIR, "tickets.json");
+const FALLBACK_TICKETS_FILE = path.join(os.tmpdir(), "tickets.json");
 const WARDS_FILE = path.join(DATA_DIR, "wards.json");
+
+let activeTicketsFile = TICKETS_FILE;
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Serialises read-modify-write cycles on tickets.json. */
@@ -15,9 +19,37 @@ export function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function isReadOnlyFileSystemError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "EROFS" || code === "EACCES" || code === "EPERM";
+}
+
+async function useFallbackTicketsFile(): Promise<void> {
+  try {
+    await fs.access(FALLBACK_TICKETS_FILE);
+  } catch {
+    const initial = await fs.readFile(TICKETS_FILE, "utf8").catch(() => "[]");
+    await fs.writeFile(FALLBACK_TICKETS_FILE, initial, "utf8");
+  }
+  activeTicketsFile = FALLBACK_TICKETS_FILE;
+}
+
+async function getTicketsFile(): Promise<string> {
+  if (activeTicketsFile !== FALLBACK_TICKETS_FILE) {
+    try {
+      await fs.access(FALLBACK_TICKETS_FILE);
+      activeTicketsFile = FALLBACK_TICKETS_FILE;
+    } catch {
+      // The writable fallback has not been initialized yet.
+    }
+  }
+  return activeTicketsFile;
+}
+
 export async function readTickets(): Promise<Ticket[]> {
   try {
-    const raw = await fs.readFile(TICKETS_FILE, "utf8");
+    const raw = await fs.readFile(await getTicketsFile(), "utf8");
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as Ticket[]) : [];
   } catch {
@@ -26,10 +58,21 @@ export async function readTickets(): Promise<Ticket[]> {
 }
 
 export async function writeTickets(tickets: Ticket[]): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const tmp = `${TICKETS_FILE}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(tickets, null, 2), "utf8");
-  await fs.rename(tmp, TICKETS_FILE);
+  const write = async (file: string) => {
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(tickets, null, 2), "utf8");
+    await fs.rename(tmp, file);
+  };
+
+  try {
+    const file = await getTicketsFile();
+    if (file === TICKETS_FILE) await fs.mkdir(DATA_DIR, { recursive: true });
+    await write(file);
+  } catch (error) {
+    if (!isReadOnlyFileSystemError(error) || activeTicketsFile === FALLBACK_TICKETS_FILE) throw error;
+    await useFallbackTicketsFile();
+    await write(FALLBACK_TICKETS_FILE);
+  }
 }
 
 interface WardRecord extends WardInfo {
