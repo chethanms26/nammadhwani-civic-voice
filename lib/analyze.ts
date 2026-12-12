@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type, type Part } from "@google/genai";
-import { CATEGORIES, LANG_META, type Analysis, type Category, type Lang, type Severity } from "./types";
+import { CATEGORIES, LANG_META, type Analysis, type Category, type HazardLevel, type Lang, type Severity } from "./types";
 
 export interface AnalyzeInput {
   candidateId: string;
@@ -7,7 +7,8 @@ export interface AnalyzeInput {
   address: string;
   liveTranscript: string;
   audio: { mimeType: string; base64: string } | null;
-  image: { mimeType: string; base64: string } | null;
+  image: { mimeType: string; base64: string; fileName?: string } | null;
+  simulateMismatch?: boolean;
 }
 
 const CATEGORY_LABELS: Record<Category, Record<Lang, string>> = {
@@ -40,7 +41,24 @@ const BASE_SEVERITY: Record<Category, Severity> = {
   "Garbage / Sanitation": "Medium",
   "Streetlight Outage": "Low",
 };
-const URGENT = ["danger", "accident", "urgent", "deep", "injur", "fell", "emergency", "ಅಪಾಯ", "खतरा", "ஆபத்து"];
+const CRITICAL_WORDS = [
+  "live wire", "sparking", "spark", "electrocution", "short circuit", "transformer", "hanging wire",
+  "sinkhole", "collapsed", "open manhole", "manhole", "fire", "critical", "emergency",
+  "ತಂತಿ", "ವಿದ್ಯುತ್", "ಬೆಂಕಿ", "बिजली", "करंट", "आग", "மின்", "தீ",
+];
+const URGENT = [
+  "danger", "accident", "urgent", "deep", "injur", "fell", "flood", "overflow", "broken", "blocked", "huge",
+  "ಅಪಾಯ", "ಗಾಯ", "खतरा", "दुर्घटना", "ஆபத்து",
+];
+const MISMATCH_FILENAME_RE = /mismatch|blank|wall|unrelated|wrong|fake/i;
+
+const HIGH_ADVISORIES: Record<Category, string> = {
+  "Live Electrical Hazard": "Keep a safe distance from the electrical installation and alert nearby pedestrians.",
+  "Pothole / Road Damage": "Slow down near the damaged stretch and watch for two-wheelers, especially after dark.",
+  "Water / Drainage Leak": "Avoid wading through overflowing water and keep children away from open drains.",
+  "Garbage / Sanitation": "Avoid direct contact with accumulated waste and keep clear of stray animals nearby.",
+  "Streetlight Outage": "Use a flashlight after dark and stick to well-lit pedestrian paths.",
+};
 
 export function isCategory(v: unknown): v is Category {
   return typeof v === "string" && (CATEGORIES as readonly string[]).includes(v);
@@ -48,14 +66,69 @@ export function isCategory(v: unknown): v is Category {
 function isSeverity(v: unknown): v is Severity {
   return v === "High" || v === "Medium" || v === "Low";
 }
+function isHazardLevel(v: unknown): v is HazardLevel {
+  return v === "LOW" || v === "MEDIUM" || v === "HIGH" || v === "CRITICAL";
+}
+
+function deriveHazardLevel(category: Category, text: string): HazardLevel {
+  if (category === "Live Electrical Hazard" || CRITICAL_WORDS.some((w) => text.includes(w))) {
+    return "CRITICAL";
+  }
+  if (URGENT.some((w) => text.includes(w))) {
+    return "HIGH";
+  }
+  if (category === "Streetlight Outage" || BASE_SEVERITY[category] === "Low") {
+    return "LOW";
+  }
+  return "MEDIUM";
+}
+
+function deriveSafetyAdvisory(category: Category, hazardLevel: HazardLevel): string | null {
+  if (hazardLevel === "CRITICAL") {
+    if (category === "Live Electrical Hazard") {
+      return "Stay at least 10 meters away from fallen or sparking wires. Do not touch nearby metal poles or puddles.";
+    }
+    return "Keep clear of the hazard zone, warn oncoming commuters, and avoid walking or driving over the damaged spot.";
+  }
+  if (hazardLevel === "HIGH") {
+    return HIGH_ADVISORIES[category];
+  }
+  return null;
+}
+
+function verifyPhotoOffline(input: AnalyzeInput): { isVerified: boolean; verificationNote: string } {
+  if (!input.image) {
+    return {
+      isVerified: true,
+      verificationNote: "No photo attached; complaint logged from voice and location details.",
+    };
+  }
+  if (input.simulateMismatch || MISMATCH_FILENAME_RE.test(input.image.fileName ?? "")) {
+    return {
+      isVerified: false,
+      verificationNote: "Photo appears to show a blank wall or unrelated object that contradicts the spoken complaint.",
+    };
+  }
+  return {
+    isVerified: true,
+    verificationNote: "Photo attached and accepted by offline verification.",
+  };
+}
 
 /** Deterministic analyzer: no network, no keys. */
 export function analyzeFallback(input: AnalyzeInput): Analysis {
   const text = input.liveTranscript.toLowerCase();
   const hit = KEYWORDS.find((k) => k.words.some((w) => text.includes(w.toLowerCase())));
   const category: Category = hit?.category ?? "Pothole / Road Damage";
-  let severity = BASE_SEVERITY[category];
-  if (URGENT.some((w) => text.includes(w))) severity = "High";
+  const hazardLevel = deriveHazardLevel(category, text);
+  const severity: Severity =
+    hazardLevel === "CRITICAL" || hazardLevel === "HIGH"
+      ? "High"
+      : hazardLevel === "MEDIUM"
+        ? "Medium"
+        : "Low";
+  const safetyAdvisory = deriveSafetyAdvisory(category, hazardLevel);
+  const { isVerified, verificationNote } = verifyPhotoOffline(input);
   const landmark = input.address.trim() || "the reported location";
   const id = input.candidateId;
   const label = CATEGORY_LABELS[category].en;
@@ -72,6 +145,11 @@ export function analyzeFallback(input: AnalyzeInput): Analysis {
       `The problem is affecting public safety and convenience.${detail} ` +
       `Kindly arrange for prompt inspection and resolution. Reference ticket: ${id}.`,
     regionalConfirmationReply: REPLY[input.language](CATEGORY_LABELS[category][input.language], landmark, id),
+    isVerified,
+    verificationNote,
+    hazardLevel,
+    safetyAdvisory,
+    citizenTranscript: input.liveTranscript.trim() || undefined,
   };
 }
 
@@ -88,6 +166,11 @@ export async function analyzeWithGemini(input: AnalyzeInput, apiKey: string): Pr
     "landmark: a short human-readable landmark/address.",
     "formalEnglishComplaint: a polite formal complaint letter body in English, 3-4 sentences, mentioning the ticket ID.",
     `regionalConfirmationReply: a 1-2 sentence spoken confirmation written in ${langName} (native script), mentioning the category, landmark and ticket ID.`,
+    "isVerified: boolean. If a photo is attached and clearly contradicts the spoken complaint (e.g., blank wall, indoor desk, selfie, unrelated object), set isVerified to false. If no photo is attached or the photo matches/plausibly relates to the complaint, set isVerified to true.",
+    "verificationNote: a concise 1-sentence explanation for isVerified (if false, state what mismatch was observed in the photo).",
+    'hazardLevel: one of "LOW", "MEDIUM", "HIGH", or "CRITICAL" (CRITICAL for immediate life-safety threats like live/sparking wires, open manholes, or collapsed roads).',
+    "safetyAdvisory: a concise 1-sentence citizen safety instruction if hazardLevel is HIGH or CRITICAL (or immediate caution is needed), otherwise null.",
+    `citizenTranscript: short transcript of what the citizen spoke in ${langName} (native script if applicable).`,
   ].join("\n");
 
   const parts: Part[] = [{ text: prompt }];
@@ -108,8 +191,24 @@ export async function analyzeWithGemini(input: AnalyzeInput, apiKey: string): Pr
           landmark: { type: Type.STRING },
           formalEnglishComplaint: { type: Type.STRING },
           regionalConfirmationReply: { type: Type.STRING },
+          isVerified: { type: Type.BOOLEAN },
+          verificationNote: { type: Type.STRING },
+          hazardLevel: { type: Type.STRING, enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+          safetyAdvisory: { type: Type.STRING, nullable: true },
+          citizenTranscript: { type: Type.STRING, nullable: true },
         },
-        required: ["ticketId", "category", "severity", "landmark", "formalEnglishComplaint", "regionalConfirmationReply"],
+        required: [
+          "ticketId",
+          "category",
+          "severity",
+          "landmark",
+          "formalEnglishComplaint",
+          "regionalConfirmationReply",
+          "isVerified",
+          "verificationNote",
+          "hazardLevel",
+          "safetyAdvisory",
+        ],
       },
     },
   });
@@ -117,6 +216,12 @@ export async function analyzeWithGemini(input: AnalyzeInput, apiKey: string): Pr
   const data = JSON.parse(response.text ?? "{}") as Record<string, unknown>;
   const fb = analyzeFallback(input);
   const str = (v: unknown, d: string) => (typeof v === "string" && v.trim() ? v.trim() : d);
+  const safetyAdvisory =
+    data.safetyAdvisory === null
+      ? null
+      : typeof data.safetyAdvisory === "string" && data.safetyAdvisory.trim()
+        ? data.safetyAdvisory.trim()
+        : fb.safetyAdvisory;
   return {
     ticketId: input.candidateId,
     category: isCategory(data.category) ? data.category : fb.category,
@@ -124,5 +229,10 @@ export async function analyzeWithGemini(input: AnalyzeInput, apiKey: string): Pr
     landmark: str(data.landmark, fb.landmark),
     formalEnglishComplaint: str(data.formalEnglishComplaint, fb.formalEnglishComplaint),
     regionalConfirmationReply: str(data.regionalConfirmationReply, fb.regionalConfirmationReply),
+    isVerified: typeof data.isVerified === "boolean" ? data.isVerified : fb.isVerified,
+    verificationNote: str(data.verificationNote, fb.verificationNote),
+    hazardLevel: isHazardLevel(data.hazardLevel) ? data.hazardLevel : fb.hazardLevel,
+    safetyAdvisory,
+    citizenTranscript: typeof data.citizenTranscript === "string" && data.citizenTranscript.trim() ? data.citizenTranscript.trim() : fb.citizenTranscript,
   };
 }

@@ -1,20 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeFallback, analyzeWithGemini, type AnalyzeInput } from "@/lib/analyze";
+import { P0_VERIFICATION_ENABLED } from "@/lib/flags";
 import { haversineMeters } from "@/lib/geo";
 import { findWard, newTicketId, readTickets, withLock, writeTickets } from "@/lib/store";
-import type { AnalyzerMode, Lang, ReportResponse, Ticket } from "@/lib/types";
+import type { AnalyzerMode, HazardLevel, Lang, PhotoMismatchError, ReportResponse, Ticket } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const LANGS: Lang[] = ["en", "kn", "hi", "ta"];
 const DUPLICATE_RADIUS_M = 100;
+const CRITICAL_CLUSTER_THRESHOLD = 3;
+const CRITICAL_SLA_HOURS = 24;
+const HAZARD_RANK: Record<HazardLevel, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+
+function higherHazard(a: HazardLevel, b: HazardLevel): HazardLevel {
+  return HAZARD_RANK[a] >= HAZARD_RANK[b] ? a : b;
+}
+
+function isActiveOpenStatus(status: Ticket["status"]): boolean {
+  return status === "OPEN" || status === "Open" || status === "IN_PROGRESS";
+}
 
 async function fileToInline(entry: FormDataEntryValue | null, fallbackType: string) {
   if (!(entry instanceof File) || entry.size === 0) return null;
   const buf = Buffer.from(await entry.arrayBuffer());
   const mimeType = (entry.type || fallbackType).split(";")[0];
-  return { mimeType, base64: buf.toString("base64") };
+  return { mimeType, base64: buf.toString("base64"), fileName: entry.name };
 }
 
 export async function POST(req: NextRequest) {
@@ -37,6 +49,7 @@ export async function POST(req: NextRequest) {
       liveTranscript,
       audio: await fileToInline(form.get("audio"), "audio/webm"),
       image: await fileToInline(form.get("image"), "image/jpeg"),
+      simulateMismatch: String(form.get("simulateMismatch") ?? "") === "true",
     };
 
     const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -55,6 +68,18 @@ export async function POST(req: NextRequest) {
       analysis = analyzeFallback(input);
     }
 
+    if (P0_VERIFICATION_ENABLED && input.image && !analysis.isVerified) {
+      const mismatchBody: PhotoMismatchError = {
+        error: analysis.verificationNote || "Photo does not match the reported civic issue.",
+        code: "PHOTO_MISMATCH",
+        isVerified: false,
+        verificationNote: analysis.verificationNote,
+        spokenPrompt: "Please retake a clear photo of the issue.",
+        mode,
+      };
+      return NextResponse.json(mismatchBody, { status: 422 });
+    }
+
     const wardInfo = await findWard(lat, lng);
     const now = new Date().toISOString();
 
@@ -62,37 +87,86 @@ export async function POST(req: NextRequest) {
       const tickets = await readTickets();
       const dup = tickets.find(
         (t) =>
-          t.status === "Open" &&
+          isActiveOpenStatus(t.status) &&
           t.category === analysis.category &&
           haversineMeters(lat, lng, t.lat, t.lng) <= DUPLICATE_RADIUS_M,
       );
+
+      let target: Ticket;
+      let isMerged = false;
+      let id: string;
+
       if (dup) {
         dup.reportCount += 1;
         dup.updatedAt = now;
-        await writeTickets(tickets);
-        return { ticket: dup, merged: true, finalId: dup.ticketId };
+        dup.isVerified = analysis.isVerified;
+        dup.verificationNote = analysis.verificationNote;
+        dup.hazardLevel = higherHazard(dup.hazardLevel ?? "MEDIUM", analysis.hazardLevel);
+        if (dup.hazardLevel === "CRITICAL" || dup.hazardLevel === "HIGH") {
+          dup.severity = "High";
+        }
+        dup.safetyAdvisory = analysis.safetyAdvisory ?? dup.safetyAdvisory ?? null;
+        if (!dup.citizenTranscript && (analysis.citizenTranscript || liveTranscript)) {
+          dup.citizenTranscript = analysis.citizenTranscript || liveTranscript;
+        }
+        target = dup;
+        isMerged = true;
+        id = dup.ticketId;
+      } else {
+        id = tickets.some((t) => t.ticketId === analysis.ticketId) ? newTicketId(tickets) : analysis.ticketId;
+        const created: Ticket = {
+          ticketId: id,
+          category: analysis.category,
+          severity: analysis.severity,
+          landmark: analysis.landmark,
+          formalEnglishComplaint: analysis.formalEnglishComplaint.split(analysis.ticketId).join(id),
+          regionalConfirmationReply: analysis.regionalConfirmationReply.split(analysis.ticketId).join(id),
+          language,
+          lat,
+          lng,
+          address,
+          wardInfo,
+          reportCount: 1,
+          status: "OPEN",
+          createdAt: now,
+          updatedAt: now,
+          isVerified: analysis.isVerified,
+          verificationNote: analysis.verificationNote,
+          hazardLevel: analysis.hazardLevel,
+          safetyAdvisory: analysis.safetyAdvisory,
+          slaHours: analysis.hazardLevel === "CRITICAL" ? CRITICAL_SLA_HOURS : undefined,
+          citizenTranscript: analysis.citizenTranscript || liveTranscript || undefined,
+        };
+        tickets.push(created);
+        target = created;
       }
-      const id = tickets.some((t) => t.ticketId === analysis.ticketId) ? newTicketId(tickets) : analysis.ticketId;
-      const created: Ticket = {
-        ticketId: id,
-        category: analysis.category,
-        severity: analysis.severity,
-        landmark: analysis.landmark,
-        formalEnglishComplaint: analysis.formalEnglishComplaint.split(analysis.ticketId).join(id),
-        regionalConfirmationReply: analysis.regionalConfirmationReply.split(analysis.ticketId).join(id),
-        language,
-        lat,
-        lng,
-        address,
-        wardInfo,
-        reportCount: 1,
-        status: "Open",
-        createdAt: now,
-        updatedAt: now,
-      };
-      tickets.push(created);
+
+      if (P0_VERIFICATION_ENABLED) {
+        const clusterMembers = tickets.filter(
+          (t) =>
+            isActiveOpenStatus(t.status) &&
+            haversineMeters(target.lat, target.lng, t.lat, t.lng) <= DUPLICATE_RADIUS_M,
+        );
+        const clusterReports = clusterMembers.reduce((sum, t) => sum + t.reportCount, 0);
+        target.clusterReportCount = clusterReports;
+        if (clusterReports >= CRITICAL_CLUSTER_THRESHOLD) {
+          for (const member of clusterMembers) {
+            member.hazardLevel = "CRITICAL";
+            member.severity = "High";
+            member.slaHours = CRITICAL_SLA_HOURS;
+            member.clusterReportCount = clusterReports;
+            member.safetyAdvisory =
+              member.safetyAdvisory ??
+              "Clustered civic hazard (3+ reports within 100m). Exercise caution and avoid this stretch until resolved.";
+            member.updatedAt = now;
+          }
+        } else if (target.hazardLevel === "CRITICAL") {
+          target.slaHours = CRITICAL_SLA_HOURS;
+        }
+      }
+
       await writeTickets(tickets);
-      return { ticket: created, merged: false, finalId: id };
+      return { ticket: target, merged: isMerged, finalId: id };
     });
 
     const body: ReportResponse = {

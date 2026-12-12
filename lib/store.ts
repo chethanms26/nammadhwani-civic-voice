@@ -75,18 +75,22 @@ export async function writeTickets(tickets: Ticket[]): Promise<void> {
   }
 }
 
-interface WardRecord extends WardInfo {
+export interface WardRecord extends WardInfo {
   lat: number;
   lng: number;
 }
 
-export async function findWard(lat: number, lng: number): Promise<WardInfo> {
-  let wards: WardRecord[] = [];
+export async function readWards(): Promise<WardRecord[]> {
   try {
-    wards = JSON.parse(await fs.readFile(WARDS_FILE, "utf8")) as WardRecord[];
+    const parsed: unknown = JSON.parse(await fs.readFile(WARDS_FILE, "utf8"));
+    return Array.isArray(parsed) ? (parsed as WardRecord[]) : [];
   } catch {
-    /* fall through to default */
+    return [];
   }
+}
+
+export async function findWard(lat: number, lng: number): Promise<WardInfo> {
+  const wards = await readWards();
   if (wards.length === 0) {
     return { wardNo: 0, wardName: "Unmapped", zone: "BBMP Central", officer: "BBMP Control Room", contact: "+91 80 0000 0000" };
   }
