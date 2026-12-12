@@ -27,9 +27,16 @@ export default function MapView({ tickets, focus }: Props) {
   const layerRef = useRef<L.LayerGroup | null>(null);
   const fittedRef = useRef(false);
 
+  const isMapReady = () =>
+    Boolean(mapRef.current && elRef.current && elRef.current.isConnected);
+
   useEffect(() => {
-    if (!elRef.current || mapRef.current) return;
-    const map = L.map(elRef.current).setView([12.956, 77.61], 12);
+    const container = elRef.current;
+    if (!container || mapRef.current) return;
+    const map = L.map(container);
+    if (container.isConnected) {
+      map.setView([12.956, 77.61], 12, { animate: false });
+    }
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
       attribution: "&copy; OpenStreetMap contributors",
@@ -37,6 +44,8 @@ export default function MapView({ tickets, focus }: Props) {
     layerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
     return () => {
+      map.stop();
+      map.off();
       map.remove();
       mapRef.current = null;
       layerRef.current = null;
@@ -47,9 +56,10 @@ export default function MapView({ tickets, focus }: Props) {
   useEffect(() => {
     const map = mapRef.current;
     const layer = layerRef.current;
-    if (!map || !layer) return;
+    if (!map || !layer || !elRef.current?.isConnected) return;
     layer.clearLayers();
     tickets.forEach((t) => {
+      if (!mapRef.current || !layerRef.current) return;
       const hazard = t.hazardLevel ?? "MEDIUM";
       const status = normalizeTicketStatus(t.status);
       const isResolved = P2_CONFIRM_ENABLED && status === "RESOLVED";
@@ -155,16 +165,22 @@ export default function MapView({ tickets, focus }: Props) {
         adv.textContent = `Safety: ${t.safetyAdvisory}`;
         popup.append(adv);
       }
+      if (!mapRef.current || !layerRef.current) return;
       L.marker([t.lat, t.lng], { icon }).bindPopup(popup).addTo(layer);
     });
-    if (!fittedRef.current && tickets.length > 0) {
-      map.fitBounds(L.latLngBounds(tickets.map((t) => [t.lat, t.lng] as [number, number])).pad(0.3));
+    if (!fittedRef.current && tickets.length > 0 && isMapReady()) {
+      mapRef.current!.fitBounds(
+        L.latLngBounds(tickets.map((t) => [t.lat, t.lng] as [number, number])).pad(0.3),
+        { animate: false },
+      );
       fittedRef.current = true;
     }
   }, [tickets]);
 
   useEffect(() => {
-    if (focus && mapRef.current) mapRef.current.setView([focus.lat, focus.lng], 16);
+    if (focus && isMapReady()) {
+      mapRef.current!.setView([focus.lat, focus.lng], 16, { animate: false });
+    }
   }, [focus]);
 
   return <div ref={elRef} className="map-box" role="region" aria-label="Neighbourhood issue map" />;

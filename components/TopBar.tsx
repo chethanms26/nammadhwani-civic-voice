@@ -24,8 +24,8 @@ export default function TopBar({ active, right }: TopBarProps) {
             </Link>
           </nav>
         )}
+        {right}
       </div>
-      {right}
     </header>
   );
 }

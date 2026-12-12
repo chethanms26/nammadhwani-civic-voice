@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmResolutionBox from "@/components/ConfirmResolutionBox";
 import EscalationLadderBox from "@/components/EscalationLadderBox";
+import StatusTimeline from "@/components/StatusTimeline";
 import TopBar from "@/components/TopBar";
 import VoiceAssistantBox from "@/components/VoiceAssistantBox";
 import VoiceRefineBox from "@/components/VoiceRefineBox";
@@ -77,6 +78,22 @@ async function reverseGeocode(lat: number, lng: number): Promise<string> {
 
 const DEMO_BADGE = "Running in Zero-Key Demo Mode — Add GEMINI_API_KEY in .env for live AI";
 
+const LANG_ORDER: Lang[] = ["kn", "hi", "ta", "en"];
+const LANG_SHORT: Record<Lang, string> = {
+  kn: "ಕನ್ನಡ",
+  hi: "हिन्दी",
+  ta: "தமிழ்",
+  en: "English",
+};
+
+function formatShortLocation(address: string): string {
+  const parts = address
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !/^(india|karnataka|bengaluru urban|\d{6})$/i.test(p));
+  return parts.slice(0, 2).join(", ") || address;
+}
+
 export default function Home() {
   const [language, setLanguage] = useState<Lang>("en");
   const [recording, setRecording] = useState(false);
@@ -97,6 +114,8 @@ export default function Home() {
   const [clarification, setClarification] = useState<{ missingType: MissingType; question: string } | null>(null);
   const [clarificationReply, setClarificationReply] = useState("");
   const [clarifyListening, setClarifyListening] = useState(false);
+  const [sarvamConfigured, setSarvamConfigured] = useState(false);
+  const [voiceEngine, setVoiceEngine] = useState<"sarvam" | "browser">("browser");
 
   const { tickets, demoMode, refresh: refreshTickets } = useSyncedTickets();
 
@@ -107,10 +126,27 @@ export default function Home() {
   const clarifyRecRef = useRef<Recognition | null>(null);
   const pttPressedAtRef = useRef<number>(0);
   const lastSpokenHazardRef = useRef<ImmediateHazardType | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     const saved = readLastCitizenResult();
     if (saved) setResult(saved);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/config", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { sarvamConfigured?: boolean } | null) => {
+        if (cancelled || !data?.sarvamConfigured) return;
+        setSarvamConfigured(true);
+        setVoiceEngine("sarvam");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const syncedResultTicket = useMemo(() => {
@@ -152,11 +188,19 @@ export default function Home() {
       if (timerRef.current) window.clearInterval(timerRef.current);
       recognitionRef.current?.stop();
       clarifyRecRef.current?.stop();
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current = null;
+      }
+      if (ttsUrlRef.current) {
+        URL.revokeObjectURL(ttsUrlRef.current);
+        ttsUrlRef.current = null;
+      }
       if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
     };
   }, []);
 
-  const speak = useCallback((text: string, lang: Lang) => {
+  const speakWithBrowser = useCallback((text: string, lang: Lang) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -169,6 +213,71 @@ export default function Home() {
     if (voice) u.voice = voice;
     window.speechSynthesis.speak(u);
   }, []);
+
+  const speak = useCallback(
+    (text: string, lang: Lang) => {
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current = null;
+      }
+      if (ttsUrlRef.current) {
+        URL.revokeObjectURL(ttsUrlRef.current);
+        ttsUrlRef.current = null;
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+
+      if (!sarvamConfigured) {
+        speakWithBrowser(text, lang);
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+
+      void fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, languageCode: LANG_META[lang].speech }),
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) throw new Error("Sarvam TTS failed");
+          const blob = await res.blob();
+          if (blob.size === 0) throw new Error("Empty audio");
+          const url = URL.createObjectURL(blob);
+          ttsUrlRef.current = url;
+          const audio = new Audio(url);
+          ttsAudioRef.current = audio;
+          audio.onended = () => {
+            if (ttsUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              ttsUrlRef.current = null;
+            }
+            if (ttsAudioRef.current === audio) ttsAudioRef.current = null;
+          };
+          audio.onerror = () => {
+            if (ttsUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              ttsUrlRef.current = null;
+            }
+            setVoiceEngine("browser");
+            speakWithBrowser(text, lang);
+          };
+          await audio.play();
+          setVoiceEngine("sarvam");
+        })
+        .catch(() => {
+          setVoiceEngine("browser");
+          speakWithBrowser(text, lang);
+        })
+        .finally(() => {
+          window.clearTimeout(timeoutId);
+        });
+    },
+    [sarvamConfigured, speakWithBrowser],
+  );
 
   const immediateSafety = useMemo(
     () => (P3A_VOICE_UX_ENABLED ? detectImmediateSafetyTip(transcript, language) : null),
@@ -226,7 +335,31 @@ export default function Home() {
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         setMediaStream(null);
-        setAudioBlob(new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" }));
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+        setAudioBlob(blob);
+
+        if (sarvamConfigured && blob.size > 0) {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+          const fd = new FormData();
+          fd.append("file", blob, "report.webm");
+          fd.append("languageCode", LANG_META[language].speech);
+          void fetch("/api/stt", { method: "POST", body: fd, signal: controller.signal })
+            .then(async (res) => {
+              if (!res.ok) throw new Error("Sarvam STT failed");
+              const data = (await res.json()) as { transcript?: string };
+              if (typeof data.transcript === "string" && data.transcript.trim()) {
+                setTranscript(data.transcript.trim());
+              }
+              setVoiceEngine("sarvam");
+            })
+            .catch(() => {
+              setVoiceEngine("browser");
+            })
+            .finally(() => {
+              window.clearTimeout(timeoutId);
+            });
+        }
       };
       rec.start();
       recorderRef.current = rec;
@@ -434,23 +567,31 @@ export default function Home() {
 
   return (
     <>
-      <TopBar
-        active="citizen"
-        right={
-          <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value as Lang)}>
-            {(Object.keys(LANG_META) as Lang[]).map((l) => (
-              <option key={l} value={l}>
-                {LANG_META[l].label}
-              </option>
-            ))}
-          </select>
-        }
-      />
+      <TopBar active="citizen" />
 
       <main className="wrap">
-        {demoMode && <div className="badge-demo">{DEMO_BADGE}</div>}
+        <div className="lang-row" role="radiogroup" aria-label="Language">
+          {LANG_ORDER.map((l) => (
+            <button
+              key={l}
+              type="button"
+              role="radio"
+              aria-checked={language === l}
+              className={`lang-chip${language === l ? " on" : ""}`}
+              onClick={() => setLanguage(l)}
+            >
+              {LANG_SHORT[l]}
+            </button>
+          ))}
+        </div>
 
-        <section className="card" aria-label="Report an issue">
+        <div className="status-badges">
+          <span className="voice-badge">{voiceEngine === "sarvam" ? "Voice: Sarvam" : "Voice: Browser"}</span>
+          {demoMode && <div className="badge-demo">{DEMO_BADGE}</div>}
+        </div>
+
+        <section className="card hero-card" aria-label="Report an issue">
+          <p className="hero-tagline">Speak up in your language. We route it to your ward.</p>
           <div className="mic-zone">
             <button
               type="button"
@@ -533,21 +674,27 @@ export default function Home() {
             )}
           </div>
 
-          <p className="loc">
-            📍 {locStatus}
-            {loc?.address ? ` — ${loc.address}` : loc ? ` — ${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}` : ""}
-          </p>
-          <div className="presets">
-            {PRESETS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className={`chip${loc?.source === p.label ? " on" : ""}`}
-                onClick={() => selectPreset(p)}
-              >
-                {p.label}
-              </button>
-            ))}
+          <div className="loc-card">
+            <p className="loc">
+              📍 {locStatus}
+              {loc?.address
+                ? ` — ${formatShortLocation(loc.address)}`
+                : loc
+                  ? ` — ${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`
+                  : ""}
+            </p>
+            <div className="presets">
+              {PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  className={`chip${loc?.source === p.label ? " on" : ""}`}
+                  onClick={() => selectPreset(p)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {P3A_VOICE_UX_ENABLED && clarification && (
@@ -640,6 +787,8 @@ export default function Home() {
               </div>
             )}
 
+            <StatusTimeline status={normalizeTicketStatus(syncedResultTicket.status)} />
+
             {P2_CONFIRM_ENABLED &&
               normalizeTicketStatus(syncedResultTicket.status) === "AWAITING_CONFIRMATION" && (
                 <ConfirmResolutionBox
@@ -729,7 +878,7 @@ export default function Home() {
               </div>
             )}
 
-            <p className="meta"><b>Landmark:</b> {syncedResultTicket.landmark}</p>
+            <p className="meta"><b>Landmark:</b> {formatShortLocation(syncedResultTicket.landmark)}</p>
             {P0_VERIFICATION_ENABLED && syncedResultTicket.verificationNote && (
               <p className="verify-note">
                 <b>Verification:</b> {syncedResultTicket.verificationNote}
@@ -800,7 +949,7 @@ export default function Home() {
                 <div className="ticket-head">
                   <div>
                     <div className="ticket-id">{t.ticketId}</div>
-                    <div className="mic-hint">{t.category} — {t.landmark}</div>
+                    <div className="mic-hint">{t.category} — {formatShortLocation(t.landmark)}</div>
                   </div>
                   <span className="status-pill AWAITING_CONFIRMATION">AWAITING CONFIRMATION</span>
                 </div>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import EscalationLadderBox from "@/components/EscalationLadderBox";
+import StatusTimeline from "@/components/StatusTimeline";
 import TopBar from "@/components/TopBar";
 import { P1_WARD_ENABLED, P2_CONFIRM_ENABLED, P4_ESCALATION_ENABLED } from "@/lib/flags";
 import {
@@ -24,6 +25,14 @@ const STATUS_LABELS: Record<CanonicalTicketStatus, string> = {
   AWAITING_CONFIRMATION: "AWAITING CONFIRMATION",
   RESOLVED: "RESOLVED",
 };
+
+function formatShortLocation(address: string): string {
+  const parts = address
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p && !/^(india|karnataka|bengaluru urban|\d{6})$/i.test(p));
+  return parts.slice(0, 2).join(", ") || address;
+}
 
 export default function WardPage() {
   const { tickets, demoMode, loading, refresh } = useSyncedTickets();
@@ -187,6 +196,8 @@ export default function WardPage() {
                   </div>
                 )}
 
+                <StatusTimeline status={status} />
+
                 <div className="ward-meta-grid">
                   <div>
                     <b>Ward / Zone:</b> Ward {t.wardInfo.wardNo} · {t.wardInfo.wardName} ({t.wardInfo.zone})
@@ -195,7 +206,7 @@ export default function WardPage() {
                     <b>Department:</b> {dept}
                   </div>
                   <div>
-                    <b>GPS:</b> {t.lat.toFixed(5)}, {t.lng.toFixed(5)} — {t.landmark}
+                    <b>GPS:</b> {t.lat.toFixed(5)}, {t.lng.toFixed(5)} — {formatShortLocation(t.landmark)}
                   </div>
                   <div>
                     <b>AI Verification:</b> {t.isVerified ? "Verified" : "Flagged"} — {t.verificationNote}
